@@ -1,2 +1,17 @@
 sched/logs/*.1
 sched/runner.lock/
+
+# Runtime state / logs (already-tracked files stay tracked until removed)
+sched/logs/
+sched/done.log
+sched/outbox/
+*.log
+
+# Python / local
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.DS_Store
+
+# NOTE: docs/index.html and docs/state.json are GitHub Pages output - do not ignore.
