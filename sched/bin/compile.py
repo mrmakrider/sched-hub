@@ -29,7 +29,18 @@ for j in cfg.get("jobs",[]):
             d = d0 + dt.timedelta(days=i)
             if d.weekday() in days: occ.append(dt.datetime(d.year,d.month,d.day,hh,mm,tzinfo=tz))
     elif kind == "interval":
-        step = dt.timedelta(minutes=int(s["every_minutes"]))
+        raw = s.get("every_minutes")
+        # Zero divides by zero below; negative never advances t (infinite
+        # loop). Reject anything that is not a positive whole number.
+        try:
+            every = int(raw)
+        except (TypeError, ValueError):
+            every = None
+        if (isinstance(raw, bool) or every is None or every <= 0
+                or str(raw).strip() not in (str(every), f"+{every}")):
+            sys.exit(f"job {jid}: every_minutes must be a positive integer "
+                     f"(got {raw!r})")
+        step = dt.timedelta(minutes=every)
         anc = dt.datetime.fromisoformat(str(s["anchor"])); anc = anc if anc.tzinfo else anc.replace(tzinfo=tz)
         k = max(0, int((lo-anc)/step)); t = anc + k*step
         while t <= hi: occ.append(t); t += step
