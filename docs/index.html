@@ -16,13 +16,14 @@
   header { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
   .dot { width:10px; height:10px; border-radius:50%; background:var(--muted); }
   .dot.ok { background:var(--ok); }
+  .dot.warn { background:var(--warn); }
   h1 { font-size:20px; margin:0; }
   .sub { color:var(--muted); font-size:13px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px;
           padding:16px; margin:12px 0; }
   h2 { font-size:14px; text-transform:uppercase; letter-spacing:.06em;
        color:var(--muted); margin:0 0 10px; }
-  .row { display:flex; justify-content:space-between; gap:8px; padding:6px 0;
+  .row { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:6px 0; overflow-wrap:anywhere;
          border-bottom:1px solid var(--line); font-size:14px; }
   .row:last-child { border-bottom:0; }
   .muted { color:var(--muted); }
@@ -71,77 +72,107 @@
     <div id="digests"></div>
   </div>
 
-  <div class="card">
-    <h2>Recent events (log tail)</h2>
-    <div id="log"></div>
-  </div>
-
   <footer>Fire-and-forget scheduler · data is a local snapshot updated on push.
     Commands: pause → <code>touch agent/sched/PAUSE</code> ·
     stop → <code>touch agent/sched/STOP</code> · restart → <code>sh agent/sched/bin/runner.sh 3600</code></footer>
 </div>
 
 <script>
+// A snapshot is only evidence about the moment it was generated. "Alive"
+// (green) requires a fresh snapshot AND a fresh heartbeat at view time;
+// an old snapshot is shown amber/stale, never green forever.
+const SNAPSHOT_FRESH_S = 300;
+const HEARTBEAT_FRESH_S = 90;
+
 fetch("state.json")
-  .then(r => r.json())
+  .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
   .then(render)
   .catch(e => {
-    document.querySelector(".wrap").insertAdjacentHTML("afterbegin",
-      '<div class="card err">Could not load state.json: ' + e + '</div>');
+    const d = document.createElement("div");
+    d.className = "card err";
+    d.setAttribute("role", "alert");
+    d.textContent = "Could not load state.json: " + e.message;
+    document.querySelector(".wrap").prepend(d);
   });
 
+function row(left, right) {
+  const d = document.createElement("div");
+  d.className = "row";
+  const a = document.createElement("span"); a.textContent = left;
+  d.appendChild(a);
+  if (right !== undefined) {
+    const b = document.createElement("span"); b.textContent = right;
+    d.appendChild(b);
+  }
+  return d;
+}
+function emptyRow(text) {
+  const d = row(text); d.classList.add("muted"); return d;
+}
+function fmtAge(s) {
+  if (s < 90) return Math.round(s) + "s";
+  if (s < 5400) return Math.round(s / 60) + " min";
+  if (s < 172800) return Math.round(s / 3600) + " h";
+  return Math.round(s / 86400) + " d";
+}
+
 function render(s) {
-  const age = s.heartbeat_age_s;
+  const nowS = Date.now() / 1000;
+  const generated = s.generated_epoch ||
+    (s.generated_at ? Date.parse(s.generated_at) / 1000 : null);
+  const snapshotAge = generated ? Math.max(0, nowS - generated) : null;
+  // Heartbeat age at view time, not frozen at generation time.
+  let heartbeatAge = null;
+  if (s.heartbeat_epoch) heartbeatAge = Math.max(0, nowS - s.heartbeat_epoch);
+  else if (s.heartbeat_age_s != null && snapshotAge != null)
+    heartbeatAge = s.heartbeat_age_s + snapshotAge;
+
   const hb = document.getElementById("hb");
   const dot = document.getElementById("hbdot");
-  if (age === null) { hb.textContent = "no heartbeat"; dot.classList.remove("ok"); }
-  else if (age <= 90) { hb.textContent = "alive (" + age + "s)"; dot.classList.add("ok"); }
-  else { hb.textContent = "stale (" + age + "s)"; dot.classList.remove("ok"); }
-  document.getElementById("gen").textContent = s.generated_at || "—";
+  dot.className = "dot";
+  if (heartbeatAge === null) {
+    hb.textContent = "no heartbeat in snapshot";
+  } else if (snapshotAge !== null && snapshotAge <= SNAPSHOT_FRESH_S &&
+             heartbeatAge <= HEARTBEAT_FRESH_S) {
+    hb.textContent = "alive (heartbeat " + fmtAge(heartbeatAge) + " ago)";
+    dot.classList.add("ok");
+  } else if (snapshotAge !== null && snapshotAge > SNAPSHOT_FRESH_S) {
+    hb.textContent = "stale snapshot (" + fmtAge(snapshotAge) +
+      " old; heartbeat was " + fmtAge(heartbeatAge) + " ago)";
+    dot.classList.add("warn");
+  } else {
+    hb.textContent = "stale heartbeat (" + fmtAge(heartbeatAge) + " ago)";
+    dot.classList.add("warn");
+  }
+  document.getElementById("gen").textContent =
+    (s.generated_at || "—") +
+    (snapshotAge !== null ? " (" + fmtAge(snapshotAge) + " ago)" : "");
   document.getElementById("tz").textContent = s.timezone || "UTC";
 
   const up = document.getElementById("upcoming");
-  up.innerHTML = "";
-  const list = (s.upcoming || []).filter(x => !x.due).slice(0, 8);
-  if (!list.length) up.innerHTML = '<div class="row muted">none scheduled</div>';
-  list.forEach(x => {
-    const d = document.createElement("div");
-    d.className = "row";
-    d.innerHTML = '<span>' + x.id + '</span><span>' + x.local + '</span>';
-    up.appendChild(d);
-  });
+  up.replaceChildren();
+  // Filter by epoch at view time; a frozen "due" flag goes stale.
+  const list = (s.upcoming || []).filter(x => x.epoch > nowS).slice(0, 8);
+  if (!list.length) up.appendChild(emptyRow("none scheduled"));
+  list.forEach(x => up.appendChild(row(x.id, x.local)));
 
   const jc = document.getElementById("jobs");
-  jc.innerHTML = "";
+  jc.replaceChildren();
+  if (!(s.jobs || []).length) jc.appendChild(emptyRow("no jobs in snapshot"));
   (s.jobs || []).forEach(j => {
-    const d = document.createElement("div");
-    d.className = "row";
-    const on = j.enabled ? '<span class="badge on">enabled</span>'
-                         : '<span class="badge off">disabled</span>';
-    d.innerHTML = '<span><strong>' + (j.title || j.id) + '</strong> · ' +
-                 JSON.stringify(j.schedule || {}) + '</span>' + on;
+    const d = row((j.title || j.id) + " · " + JSON.stringify(j.schedule || {}));
+    const badge = document.createElement("span");
+    badge.className = "badge " + (j.enabled ? "on" : "off");
+    badge.textContent = j.enabled ? "enabled" : "disabled";
+    d.appendChild(badge);
     jc.appendChild(d);
   });
 
   const dc = document.getElementById("digests");
-  dc.innerHTML = "";
-  (s.digest_files || []).slice().reverse().forEach(f => {
-    const d = document.createElement("div");
-    d.className = "row";
-    d.innerHTML = "<span>" + f + "</span>";
-    dc.appendChild(d);
-  });
-  if (!(s.digest_files || []).length) dc.innerHTML = '<div class="row muted">none</div>';
-
-  const lc = document.getElementById("log");
-  lc.innerHTML = "";
-  (s.log_tail || []).forEach(line => {
-    const d = document.createElement("div");
-    d.className = "row";
-    d.textContent = line.trim();
-    lc.appendChild(d);
-  });
-  if (!(s.log_tail || []).length) lc.innerHTML = '<div class="row muted">empty</div>';
+  dc.replaceChildren();
+  (s.digest_files || []).slice().reverse()
+    .forEach(f => dc.appendChild(row(f)));
+  if (!(s.digest_files || []).length) dc.appendChild(emptyRow("none"));
 }
 </script>
 </body>

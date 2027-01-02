@@ -1,11 +1,17 @@
-sched/logs/*.1
-sched/runner.lock/
-
-# Runtime state / logs (already-tracked files stay tracked until removed)
+# Runtime state — never tracked (runner recreates these)
 sched/logs/
-sched/done.log
 sched/outbox/
+sched/runner.lock/
+sched/done.log
+sched/attempts.log
+sched/due.tsv
+sched/heartbeat
+sched/runner.pid
+sched/PAUSE
+sched/STOP
+sched/.heartbeat.tmp.*
 *.log
+*.tmp
 
 # Python / local
 __pycache__/
